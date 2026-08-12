@@ -13,7 +13,7 @@
 #
 ---
 include:
-  - board: seeeduino_xiao_ble
+  - board: xiao_ble//zmk
     shield: automaton169_left
-  - board: seeeduino_xiao_ble
+  - board: xiao_ble//zmk
     shield: automaton169_right
