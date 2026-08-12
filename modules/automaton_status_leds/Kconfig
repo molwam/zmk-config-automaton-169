@@ -1,0 +1,69 @@
+config AUTOMATON_STATUS_LEDS
+	bool "Automaton 169 status LEDs (battery bar + BT feedback)"
+	select LED
+	select LED_PWM
+
+if AUTOMATON_STATUS_LEDS
+
+config AUTOMATON_STATUS_LEDS_BRIGHTNESS
+	int "Peak LED brightness percent"
+	range 1 100
+	default 25
+
+config AUTOMATON_STATUS_LEDS_FADE_MS
+	int "Fade in/out duration in ms"
+	default 180
+
+config AUTOMATON_STATUS_LEDS_STEP_HOLD_MS
+	int "Hold time after each battery-bar LED lights in ms"
+	default 250
+
+config AUTOMATON_STATUS_LEDS_BAR_HIGH
+	int "Battery percent for lighting 3 LEDs"
+	range 1 100
+	default 66
+
+config AUTOMATON_STATUS_LEDS_BAR_MID
+	int "Battery percent for lighting 2 LEDs"
+	range 1 100
+	default 33
+
+config AUTOMATON_STATUS_LEDS_CRITICAL
+	int "Battery percent at/below which LED1 blinks"
+	range 1 100
+	default 20
+
+config AUTOMATON_STATUS_LEDS_CRITICAL_MIN
+	int "Battery percent for fastest critical blink"
+	range 1 100
+	default 5
+
+config AUTOMATON_STATUS_LEDS_CRITICAL_ON_MS
+	int "Critical blink on-time in ms"
+	default 500
+
+config AUTOMATON_STATUS_LEDS_CRITICAL_INTERVAL_MAX_MS
+	int "Critical blink interval at CRITICAL threshold (ms)"
+	default 5000
+
+config AUTOMATON_STATUS_LEDS_CRITICAL_INTERVAL_MIN_MS
+	int "Critical blink interval at CRITICAL_MIN (ms)"
+	default 500
+
+config AUTOMATON_STATUS_LEDS_BT_FLASH_MS
+	int "Connected-profile flash duration in ms"
+	default 350
+
+config AUTOMATON_STATUS_LEDS_BT_OPEN_ON_MS
+	int "Open-profile blink on-time in ms"
+	default 400
+
+config AUTOMATON_STATUS_LEDS_BT_OPEN_OFF_MS
+	int "Open-profile blink off-time in ms"
+	default 1600
+
+config AUTOMATON_STATUS_LEDS_BT_OPEN_DURATION_MS
+	int "How long to keep blinking for an open profile in ms"
+	default 12000
+
+endif # AUTOMATON_STATUS_LEDS

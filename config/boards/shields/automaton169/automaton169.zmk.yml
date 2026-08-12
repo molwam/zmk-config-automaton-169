@@ -6,7 +6,6 @@ url: https://github.com/mowam/automaton169/
 requires: [seeed_xiao]
 features:
   - keys
-  - backlight
 siblings:
   - automaton169_left
   - automaton169_right

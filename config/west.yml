@@ -7,5 +7,7 @@ manifest:
       remote: zmkfirmware
       revision: main
       import: app/west.yml
+    - name: automaton_status_leds
+      path: modules/automaton_status_leds
   self:
     path: config
