@@ -1,7 +1,6 @@
 config AUTOMATON_STATUS_LEDS
 	bool "Automaton 169 status LEDs (battery bar + BT feedback)"
 	select LED
-	select LED_PWM
 
 if AUTOMATON_STATUS_LEDS
 

@@ -1,0 +1,1 @@
+target_sources_ifdef(CONFIG_AUTOMATON_STATUS_LEDS app PRIVATE src/status_leds.c)

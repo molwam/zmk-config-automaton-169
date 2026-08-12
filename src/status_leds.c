@@ -1,0 +1,326 @@
+/*
+ * Copyright (c) 2026 The ZMK Contributors
+ * SPDX-License-Identifier: MIT
+ *
+ * Status LEDs for the Automaton 169:
+ * - Boot battery bar (1/2/3 LEDs by charge)
+ * - Critical battery blink on LED1, interval scales with charge
+ * - BT profile feedback: flash when connected, slow blink when open
+ */
+
+#include <zephyr/device.h>
+#include <zephyr/drivers/led.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+
+#include <zmk/battery.h>
+#include <zmk/event_manager.h>
+#include <zmk/events/activity_state_changed.h>
+#include <zmk/events/battery_state_changed.h>
+
+#define IS_CENTRAL (!IS_ENABLED(CONFIG_ZMK_SPLIT) || IS_ENABLED(CONFIG_ZMK_SPLIT_ROLE_CENTRAL))
+
+#if IS_ENABLED(CONFIG_ZMK_BLE) && IS_CENTRAL
+#include <zmk/ble.h>
+#include <zmk/events/ble_active_profile_changed.h>
+#define HAS_PROFILE_STATUS 1
+#elif IS_ENABLED(CONFIG_ZMK_SPLIT_BLE)
+#include <zmk/events/split_peripheral_status_changed.h>
+#include <zmk/split/bluetooth/peripheral.h>
+#define HAS_PERIPHERAL_STATUS 1
+#endif
+
+LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
+
+#define STATUS_LEDS_NODE DT_NODELABEL(status_leds)
+
+BUILD_ASSERT(DT_NODE_EXISTS(STATUS_LEDS_NODE),
+             "A status_leds pwm-leds node is required for AUTOMATON_STATUS_LEDS");
+BUILD_ASSERT(DT_CHILD_NUM(STATUS_LEDS_NODE) >= 3, "status_leds must define at least 3 LEDs");
+
+#define LED_COUNT 3
+#define PEAK CONFIG_AUTOMATON_STATUS_LEDS_BRIGHTNESS
+#define FADE_MS CONFIG_AUTOMATON_STATUS_LEDS_FADE_MS
+#define FADE_STEPS 12
+
+static const struct device *led_dev = DEVICE_DT_GET(STATUS_LEDS_NODE);
+
+enum anim_kind {
+    ANIM_BATTERY_BAR,
+    ANIM_CONNECTED,
+    ANIM_OPEN,
+};
+
+K_MSGQ_DEFINE(anim_msgq, sizeof(enum anim_kind), 8, 4);
+
+static bool initialized;
+static bool asleep;
+static bool critical_active;
+static uint8_t battery_level = 100;
+static uint8_t brightness[LED_COUNT];
+
+static void set_led(uint8_t index, uint8_t value) {
+    if (value == 0) {
+        led_off(led_dev, index);
+    } else {
+        led_set_brightness(led_dev, index, value);
+    }
+    brightness[index] = value;
+}
+
+static void all_off(void) {
+    for (uint8_t i = 0; i < LED_COUNT; i++) {
+        set_led(i, 0);
+    }
+}
+
+/* Ramp a single LED from its current brightness to the target. */
+static void fade_led(uint8_t index, uint8_t target) {
+    const uint8_t from = brightness[index];
+    const uint32_t step_ms = MAX(FADE_MS / FADE_STEPS, 1);
+
+    if (from == target) {
+        return;
+    }
+
+    for (uint8_t step = 1; step <= FADE_STEPS; step++) {
+        if (asleep) {
+            all_off();
+            return;
+        }
+        set_led(index, from + ((int16_t)(target - from) * step) / FADE_STEPS);
+        k_sleep(K_MSEC(step_ms));
+    }
+}
+
+static void fade_all(uint8_t target) {
+    for (uint8_t i = 0; i < LED_COUNT; i++) {
+        fade_led(i, target);
+    }
+}
+
+static uint8_t bar_count(uint8_t level) {
+    if (level >= CONFIG_AUTOMATON_STATUS_LEDS_BAR_HIGH) {
+        return 3;
+    }
+    if (level >= CONFIG_AUTOMATON_STATUS_LEDS_BAR_MID) {
+        return 2;
+    }
+    return 1;
+}
+
+/* Lower charge blinks more often, linear between the two configured bounds. */
+static uint32_t critical_interval_ms(uint8_t level) {
+    const uint8_t high = CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL;
+    const uint8_t low = CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL_MIN;
+    const uint32_t slow = CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL_INTERVAL_MAX_MS;
+    const uint32_t fast = CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL_INTERVAL_MIN_MS;
+
+    if (level <= low || high <= low) {
+        return fast;
+    }
+    if (level >= high) {
+        return slow;
+    }
+    return fast + (slow - fast) * (level - low) / (high - low);
+}
+
+static void play_battery_bar(void) {
+    const uint8_t count = bar_count(battery_level);
+
+    LOG_INF("Status LEDs: battery %d%% -> %d LED(s)", battery_level, count);
+
+    all_off();
+    for (uint8_t i = 0; i < count && !asleep; i++) {
+        fade_led(i, PEAK);
+        k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_STEP_HOLD_MS));
+    }
+
+    k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_STEP_HOLD_MS));
+    for (int8_t i = count - 1; i >= 0 && !asleep; i--) {
+        fade_led((uint8_t)i, 0);
+    }
+    all_off();
+}
+
+static void play_connected(void) {
+    LOG_INF("Status LEDs: endpoint connected");
+    fade_all(PEAK);
+    k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_FLASH_MS));
+    fade_all(0);
+}
+
+static bool endpoint_connected(void) {
+#if IS_ENABLED(HAS_PROFILE_STATUS)
+    return zmk_ble_active_profile_is_connected();
+#elif IS_ENABLED(HAS_PERIPHERAL_STATUS)
+    return zmk_split_bt_peripheral_is_connected();
+#else
+    return false;
+#endif
+}
+
+static void play_open(void) {
+    const uint32_t cycle_ms = FADE_MS * 2 + CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_ON_MS +
+                              CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_OFF_MS;
+    uint32_t elapsed = 0;
+
+    LOG_INF("Status LEDs: no device on this profile");
+    all_off();
+
+    while (elapsed < CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_DURATION_MS && !asleep) {
+        if (endpoint_connected()) {
+            play_connected();
+            return;
+        }
+        fade_led(0, PEAK);
+        k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_ON_MS));
+        fade_led(0, 0);
+        k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_OFF_MS));
+        elapsed += cycle_ms;
+    }
+    all_off();
+}
+
+static void blink_critical_once(void) {
+    const uint32_t interval = critical_interval_ms(battery_level);
+    const uint32_t on_ms = CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL_ON_MS;
+    const uint32_t busy_ms = on_ms + FADE_MS * 2;
+
+    fade_led(0, PEAK);
+    k_sleep(K_MSEC(on_ms));
+    fade_led(0, 0);
+    k_sleep(K_MSEC(interval > busy_ms ? interval - busy_ms : 100));
+}
+
+static void queue_anim(enum anim_kind kind) {
+    if (k_msgq_put(&anim_msgq, &kind, K_NO_WAIT) != 0) {
+        LOG_WRN("Status LED animation queue full, dropping");
+    }
+}
+
+static void indicate_endpoint(void) {
+    queue_anim(endpoint_connected() ? ANIM_CONNECTED : ANIM_OPEN);
+}
+
+static int battery_listener_cb(const zmk_event_t *eh) {
+    const struct zmk_battery_state_changed *ev = as_zmk_battery_state_changed(eh);
+    if (ev == NULL) {
+        return 0;
+    }
+
+    battery_level = ev->state_of_charge;
+    critical_active =
+        battery_level > 0 && battery_level <= CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL;
+    return 0;
+}
+
+ZMK_LISTENER(automaton_status_battery, battery_listener_cb);
+ZMK_SUBSCRIPTION(automaton_status_battery, zmk_battery_state_changed);
+
+static int activity_listener_cb(const zmk_event_t *eh) {
+    const struct zmk_activity_state_changed *ev = as_zmk_activity_state_changed(eh);
+    if (ev == NULL) {
+        return 0;
+    }
+
+    if (ev->state == ZMK_ACTIVITY_SLEEP) {
+        asleep = true;
+        all_off();
+    } else if (ev->state == ZMK_ACTIVITY_ACTIVE) {
+        asleep = false;
+    }
+    return 0;
+}
+
+ZMK_LISTENER(automaton_status_activity, activity_listener_cb);
+ZMK_SUBSCRIPTION(automaton_status_activity, zmk_activity_state_changed);
+
+#if IS_ENABLED(HAS_PROFILE_STATUS) || IS_ENABLED(HAS_PERIPHERAL_STATUS)
+static int endpoint_listener_cb(const zmk_event_t *eh) {
+    ARG_UNUSED(eh);
+    if (initialized && !asleep) {
+        indicate_endpoint();
+    }
+    return 0;
+}
+
+ZMK_LISTENER(automaton_status_endpoint, endpoint_listener_cb);
+#if IS_ENABLED(HAS_PROFILE_STATUS)
+ZMK_SUBSCRIPTION(automaton_status_endpoint, zmk_ble_active_profile_changed);
+#else
+ZMK_SUBSCRIPTION(automaton_status_endpoint, zmk_split_peripheral_status_changed);
+#endif
+#endif
+
+static void anim_thread(void *a, void *b, void *c) {
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+
+    while (true) {
+        enum anim_kind kind;
+
+        /* While critical, don't block so the warning blink keeps running. */
+        if (k_msgq_get(&anim_msgq, &kind, critical_active ? K_NO_WAIT : K_FOREVER) == 0) {
+            switch (kind) {
+            case ANIM_BATTERY_BAR:
+                play_battery_bar();
+                break;
+            case ANIM_CONNECTED:
+                play_connected();
+                break;
+            case ANIM_OPEN:
+                play_open();
+                break;
+            }
+            continue;
+        }
+
+        if (critical_active && !asleep) {
+            blink_critical_once();
+        } else {
+            k_sleep(K_MSEC(100));
+        }
+    }
+}
+
+static void init_thread(void *a, void *b, void *c) {
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+
+    if (!device_is_ready(led_dev)) {
+        LOG_ERR("Status LED device is not ready");
+        return;
+    }
+
+    all_off();
+
+    uint8_t level = 0;
+    for (int i = 0; i < 20 && level == 0; i++) {
+        level = zmk_battery_state_of_charge();
+        if (level == 0) {
+            k_sleep(K_MSEC(100));
+        }
+    }
+    if (level > 0) {
+        battery_level = level;
+        critical_active = level <= CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL;
+    }
+
+    queue_anim(ANIM_BATTERY_BAR);
+    k_sleep(K_MSEC(2500));
+
+    if (!asleep) {
+        indicate_endpoint();
+    }
+
+    initialized = true;
+    LOG_INF("Automaton status LEDs ready (battery %d%%)", battery_level);
+}
+
+K_THREAD_DEFINE(automaton_status_anim_tid, 1280, anim_thread, NULL, NULL, NULL,
+                K_LOWEST_APPLICATION_THREAD_PRIO, 0, 100);
+K_THREAD_DEFINE(automaton_status_init_tid, 1024, init_thread, NULL, NULL, NULL,
+                K_LOWEST_APPLICATION_THREAD_PRIO, 0, 200);
