@@ -50,8 +50,8 @@ config AUTOMATON_STATUS_LEDS_CRITICAL_INTERVAL_MIN_MS
 	default 500
 
 config AUTOMATON_STATUS_LEDS_BT_FLASH_MS
-	int "Connected-profile flash duration in ms"
-	default 350
+	int "Connected-profile LED hold duration in ms"
+	default 1000
 
 config AUTOMATON_STATUS_LEDS_BT_OPEN_ON_MS
 	int "Open-profile blink on-time in ms"
@@ -65,13 +65,17 @@ config AUTOMATON_STATUS_LEDS_BT_OPEN_DURATION_MS
 	int "How long to keep blinking for an open profile in ms"
 	default 12000
 
+config AUTOMATON_STATUS_LEDS_CHARGING_FADE_MS
+	int "Charging breath fade in/out duration in ms"
+	default 2000
+
 config AUTOMATON_STATUS_LEDS_CHARGING_ON_MS
-	int "Charging indicator blink on-time in ms"
-	default 500
+	int "Charging breath hold at peak in ms"
+	default 400
 
 config AUTOMATON_STATUS_LEDS_CHARGING_OFF_MS
-	int "Charging indicator blink off-time in ms"
-	default 500
+	int "Charging breath pause at bottom in ms"
+	default 1000
 
 config AUTOMATON_STATUS_LEDS_CHARGING_POLL_MS
 	int "Charging indicator refresh interval at 100 percent in ms"

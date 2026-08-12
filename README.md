@@ -12,14 +12,15 @@ three PWM LEDs on each half.
 - **Critical battery (`<= 20%`):** LED1 blinks for 500 ms; the interval shrinks as
   charge drops (5 s at the threshold down to 0.5 s at 5%)
 - **Charging (USB power present):** replaces all normal battery/status animations
-  on that half:
-  - below 33%: LED1 blinks
-  - below 66%: LED1 stays on, LED2 blinks
-  - below 100%: LED1 and LED2 stay on, LED3 blinks
+  on that half with a slow breath (~2 s fade in/out):
+  - below 33%: LED1 breathes
+  - below 66%: LED1 stays on, LED2 breathes
+  - below 100%: LED1 and LED2 stay on, LED3 breathes
   - 100%: all three LEDs stay on
-- **Endpoint feedback:** on BT profile switch the central flashes all LEDs when the
-  profile is connected, or slow-blinks LED1 when the slot is open/empty. The
-  peripheral uses its link to the central instead.
+- **Endpoint feedback:** on BT profile switch the central uses the matching LED
+  (profile 1→LED1, 2→LED2, 3→LED3): solid for 1 s when connected, or slow blink
+  when the slot is open/empty. The peripheral shows its link to the central on LED1.
+  Logical LED1..LED3 are mapped reversed onto the physical pads (1↔3).
 - All transitions use PWM fades.
 
 ## Configuration

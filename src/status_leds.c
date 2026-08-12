@@ -5,7 +5,8 @@
  * Status LEDs for the Automaton 169:
  * - Boot battery bar (1/2/3 LEDs by charge)
  * - Critical battery blink on LED1, interval scales with charge
- * - BT profile feedback: flash when connected, slow blink when open
+ * - BT profile feedback: active profile maps to LED 1/2/3;
+ *   solid 1s when connected, slow blink when open
  */
 
 #include <zephyr/device.h>
@@ -65,11 +66,18 @@ static uint8_t brightness[LED_COUNT];
 
 static bool vbus_present(void);
 
+/* Hardware order is reversed vs. logical LED1..LED3 (physical 0 <-> 2). */
+static uint8_t physical_led(uint8_t logical) {
+    return (uint8_t)((LED_COUNT - 1) - logical);
+}
+
 static void set_led(uint8_t index, uint8_t value) {
+    const uint8_t hw = physical_led(index);
+
     if (value == 0) {
-        led_off(led_dev, index);
+        led_off(led_dev, hw);
     } else {
-        led_set_brightness(led_dev, index, value);
+        led_set_brightness(led_dev, hw, value);
     }
     brightness[index] = value;
 }
@@ -81,11 +89,41 @@ static void all_off(void) {
 }
 
 /* Ramp a single LED from its current brightness to the target. */
-static void fade_led(uint8_t index, uint8_t target) {
+static void fade_led_ms(uint8_t index, uint8_t target, uint32_t fade_ms) {
     const uint8_t from = brightness[index];
-    const uint32_t step_ms = MAX(FADE_MS / FADE_STEPS, 1);
+    const uint8_t steps = fade_ms >= 1000 ? 24 : FADE_STEPS;
+    const uint32_t step_ms = MAX(fade_ms / steps, 1);
 
     if (from == target) {
+        return;
+    }
+
+    for (uint8_t step = 1; step <= steps; step++) {
+        if (asleep) {
+            all_off();
+            return;
+        }
+        set_led(index, from + ((int16_t)(target - from) * step) / steps);
+        k_sleep(K_MSEC(step_ms));
+    }
+}
+
+static void fade_led(uint8_t index, uint8_t target) {
+    fade_led_ms(index, target, FADE_MS);
+}
+
+static void fade_all(uint8_t target) {
+    uint8_t from[LED_COUNT];
+    bool any = false;
+    const uint32_t step_ms = MAX(FADE_MS / FADE_STEPS, 1);
+
+    for (uint8_t i = 0; i < LED_COUNT; i++) {
+        from[i] = brightness[i];
+        if (from[i] != target) {
+            any = true;
+        }
+    }
+    if (!any) {
         return;
     }
 
@@ -94,14 +132,10 @@ static void fade_led(uint8_t index, uint8_t target) {
             all_off();
             return;
         }
-        set_led(index, from + ((int16_t)(target - from) * step) / FADE_STEPS);
+        for (uint8_t i = 0; i < LED_COUNT; i++) {
+            set_led(i, from[i] + ((int16_t)(target - from[i]) * step) / FADE_STEPS);
+        }
         k_sleep(K_MSEC(step_ms));
-    }
-}
-
-static void fade_all(uint8_t target) {
-    for (uint8_t i = 0; i < LED_COUNT; i++) {
-        fade_led(i, target);
     }
 }
 
@@ -154,15 +188,20 @@ static void play_battery_bar(void) {
     all_off();
 }
 
-static void play_connected(void) {
-    if (vbus_present()) {
-        return;
+/* Profile 0/1/2 -> LED 0/1/2. Peripheral half has no profiles, so LED 0. */
+static uint8_t endpoint_led_index(void) {
+#if IS_ENABLED(HAS_PROFILE_STATUS)
+    int index = zmk_ble_active_profile_index();
+    if (index < 0) {
+        return 0;
     }
-
-    LOG_INF("Status LEDs: endpoint connected");
-    fade_all(PEAK);
-    k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_FLASH_MS));
-    fade_all(0);
+    if (index >= LED_COUNT) {
+        return LED_COUNT - 1;
+    }
+    return (uint8_t)index;
+#else
+    return 0;
+#endif
 }
 
 static bool endpoint_connected(void) {
@@ -175,23 +214,39 @@ static bool endpoint_connected(void) {
 #endif
 }
 
+static void play_connected(void) {
+    const uint8_t led = endpoint_led_index();
+
+    if (vbus_present()) {
+        return;
+    }
+
+    LOG_INF("Status LEDs: profile LED %d connected", led + 1);
+    all_off();
+    fade_led(led, PEAK);
+    k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_FLASH_MS));
+    fade_led(led, 0);
+}
+
 static void play_open(void) {
     const uint32_t cycle_ms = FADE_MS * 2 + CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_ON_MS +
                               CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_OFF_MS;
     uint32_t elapsed = 0;
 
-    LOG_INF("Status LEDs: no device on this profile");
+    LOG_INF("Status LEDs: profile LED %d open", endpoint_led_index() + 1);
     all_off();
 
     while (elapsed < CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_DURATION_MS && !asleep &&
            !vbus_present()) {
+        const uint8_t led = endpoint_led_index();
+
         if (endpoint_connected()) {
             play_connected();
             return;
         }
-        fade_led(0, PEAK);
+        fade_led(led, PEAK);
         k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_ON_MS));
-        fade_led(0, 0);
+        fade_led(led, 0);
         k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_OFF_MS));
         elapsed += cycle_ms;
     }
@@ -202,9 +257,9 @@ static bool vbus_present(void) {
     return nrfx_power_usbstatus_get() != NRFX_POWER_USB_STATE_DISCONNECTED;
 }
 
-static void set_charging_base(uint8_t blinking_led) {
+static void set_charging_base(uint8_t breathing_led) {
     for (uint8_t i = 0; i < LED_COUNT; i++) {
-        set_led(i, i < blinking_led ? PEAK : 0);
+        set_led(i, i < breathing_led ? PEAK : 0);
     }
 }
 
@@ -220,20 +275,31 @@ static void play_charging(void) {
             continue;
         }
 
-        const uint8_t blinking_led =
+        const uint8_t breathing_led =
             battery_level < CONFIG_AUTOMATON_STATUS_LEDS_BAR_MID
                 ? 0
                 : (battery_level < CONFIG_AUTOMATON_STATUS_LEDS_BAR_HIGH ? 1 : 2);
+        const uint32_t breath_ms = CONFIG_AUTOMATON_STATUS_LEDS_CHARGING_FADE_MS;
 
-        set_charging_base(blinking_led);
-        fade_led(blinking_led, PEAK);
+        set_charging_base(breathing_led);
+        fade_led_ms(breathing_led, PEAK, breath_ms);
+        if (!vbus_present() || asleep) {
+            break;
+        }
         k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_CHARGING_ON_MS));
-        fade_led(blinking_led, 0);
+        fade_led_ms(breathing_led, 0, breath_ms);
+        if (!vbus_present() || asleep) {
+            break;
+        }
         k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_CHARGING_OFF_MS));
     }
 
     charging = false;
-    all_off();
+    if (!asleep) {
+        fade_all(0);
+    } else {
+        all_off();
+    }
     LOG_INF("Status LEDs: charging mode ended");
 }
 
@@ -330,7 +396,11 @@ static void anim_thread(void *a, void *b, void *c) {
             queue_anim(ANIM_CHARGING);
         } else if (!now_charging && charging) {
             charging = false;
-            all_off();
+            if (!asleep) {
+                fade_all(0);
+            } else {
+                all_off();
+            }
         }
 
         /*
