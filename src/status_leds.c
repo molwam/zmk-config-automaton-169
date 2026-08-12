@@ -13,6 +13,8 @@
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 
+#include <nrfx_power.h>
+
 #include <zmk/battery.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/activity_state_changed.h>
@@ -49,6 +51,7 @@ enum anim_kind {
     ANIM_BATTERY_BAR,
     ANIM_CONNECTED,
     ANIM_OPEN,
+    ANIM_CHARGING,
 };
 
 K_MSGQ_DEFINE(anim_msgq, sizeof(enum anim_kind), 8, 4);
@@ -56,8 +59,11 @@ K_MSGQ_DEFINE(anim_msgq, sizeof(enum anim_kind), 8, 4);
 static bool initialized;
 static bool asleep;
 static bool critical_active;
-static uint8_t battery_level = 100;
+static bool charging;
+static uint8_t battery_level;
 static uint8_t brightness[LED_COUNT];
+
+static bool vbus_present(void);
 
 static void set_led(uint8_t index, uint8_t value) {
     if (value == 0) {
@@ -131,9 +137,14 @@ static void play_battery_bar(void) {
     LOG_INF("Status LEDs: battery %d%% -> %d LED(s)", battery_level, count);
 
     all_off();
-    for (uint8_t i = 0; i < count && !asleep; i++) {
+    for (uint8_t i = 0; i < count && !asleep && !vbus_present(); i++) {
         fade_led(i, PEAK);
         k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_STEP_HOLD_MS));
+    }
+
+    if (vbus_present()) {
+        all_off();
+        return;
     }
 
     k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_STEP_HOLD_MS));
@@ -144,6 +155,10 @@ static void play_battery_bar(void) {
 }
 
 static void play_connected(void) {
+    if (vbus_present()) {
+        return;
+    }
+
     LOG_INF("Status LEDs: endpoint connected");
     fade_all(PEAK);
     k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_FLASH_MS));
@@ -168,7 +183,8 @@ static void play_open(void) {
     LOG_INF("Status LEDs: no device on this profile");
     all_off();
 
-    while (elapsed < CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_DURATION_MS && !asleep) {
+    while (elapsed < CONFIG_AUTOMATON_STATUS_LEDS_BT_OPEN_DURATION_MS && !asleep &&
+           !vbus_present()) {
         if (endpoint_connected()) {
             play_connected();
             return;
@@ -182,15 +198,60 @@ static void play_open(void) {
     all_off();
 }
 
+static bool vbus_present(void) {
+    return nrfx_power_usbstatus_get() != NRFX_POWER_USB_STATE_DISCONNECTED;
+}
+
+static void set_charging_base(uint8_t blinking_led) {
+    for (uint8_t i = 0; i < LED_COUNT; i++) {
+        set_led(i, i < blinking_led ? PEAK : 0);
+    }
+}
+
+static void play_charging(void) {
+    LOG_INF("Status LEDs: charging mode");
+
+    while (vbus_present() && !asleep) {
+        charging = true;
+
+        if (battery_level >= 100) {
+            fade_all(PEAK);
+            k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_CHARGING_POLL_MS));
+            continue;
+        }
+
+        const uint8_t blinking_led =
+            battery_level < CONFIG_AUTOMATON_STATUS_LEDS_BAR_MID
+                ? 0
+                : (battery_level < CONFIG_AUTOMATON_STATUS_LEDS_BAR_HIGH ? 1 : 2);
+
+        set_charging_base(blinking_led);
+        fade_led(blinking_led, PEAK);
+        k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_CHARGING_ON_MS));
+        fade_led(blinking_led, 0);
+        k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_CHARGING_OFF_MS));
+    }
+
+    charging = false;
+    all_off();
+    LOG_INF("Status LEDs: charging mode ended");
+}
+
 static void blink_critical_once(void) {
     const uint32_t interval = critical_interval_ms(battery_level);
     const uint32_t on_ms = CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL_ON_MS;
     const uint32_t busy_ms = on_ms + FADE_MS * 2;
+    uint32_t remaining = interval > busy_ms ? interval - busy_ms : 100;
 
     fade_led(0, PEAK);
     k_sleep(K_MSEC(on_ms));
     fade_led(0, 0);
-    k_sleep(K_MSEC(interval > busy_ms ? interval - busy_ms : 100));
+
+    while (remaining > 0 && !vbus_present()) {
+        const uint32_t slice = MIN(remaining, 250);
+        k_sleep(K_MSEC(slice));
+        remaining -= slice;
+    }
 }
 
 static void queue_anim(enum anim_kind kind) {
@@ -200,7 +261,9 @@ static void queue_anim(enum anim_kind kind) {
 }
 
 static void indicate_endpoint(void) {
-    queue_anim(endpoint_connected() ? ANIM_CONNECTED : ANIM_OPEN);
+    if (!charging) {
+        queue_anim(endpoint_connected() ? ANIM_CONNECTED : ANIM_OPEN);
+    }
 }
 
 static int battery_listener_cb(const zmk_event_t *eh) {
@@ -210,8 +273,8 @@ static int battery_listener_cb(const zmk_event_t *eh) {
     }
 
     battery_level = ev->state_of_charge;
-    critical_active =
-        battery_level > 0 && battery_level <= CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL;
+    critical_active = battery_level > 0 &&
+                      battery_level <= CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL;
     return 0;
 }
 
@@ -239,7 +302,7 @@ ZMK_SUBSCRIPTION(automaton_status_activity, zmk_activity_state_changed);
 #if IS_ENABLED(HAS_PROFILE_STATUS) || IS_ENABLED(HAS_PERIPHERAL_STATUS)
 static int endpoint_listener_cb(const zmk_event_t *eh) {
     ARG_UNUSED(eh);
-    if (initialized && !asleep) {
+    if (initialized && !asleep && !charging) {
         indicate_endpoint();
     }
     return 0;
@@ -261,8 +324,24 @@ static void anim_thread(void *a, void *b, void *c) {
     while (true) {
         enum anim_kind kind;
 
-        /* While critical, don't block so the warning blink keeps running. */
-        if (k_msgq_get(&anim_msgq, &kind, critical_active ? K_NO_WAIT : K_FOREVER) == 0) {
+        const bool now_charging = vbus_present();
+        if (now_charging && !charging) {
+            charging = true;
+            queue_anim(ANIM_CHARGING);
+        } else if (!now_charging && charging) {
+            charging = false;
+            all_off();
+        }
+
+        /*
+         * Wake periodically to detect VBUS on the peripheral half, where ZMK's
+         * USB stack and usb_conn_state_changed event are not enabled.
+         */
+        if (k_msgq_get(&anim_msgq, &kind, K_MSEC(250)) == 0) {
+            if (charging && kind != ANIM_CHARGING) {
+                continue;
+            }
+
             switch (kind) {
             case ANIM_BATTERY_BAR:
                 play_battery_bar();
@@ -273,14 +352,15 @@ static void anim_thread(void *a, void *b, void *c) {
             case ANIM_OPEN:
                 play_open();
                 break;
+            case ANIM_CHARGING:
+                play_charging();
+                break;
             }
             continue;
         }
 
-        if (critical_active && !asleep) {
+        if (critical_active && !asleep && !charging) {
             blink_critical_once();
-        } else {
-            k_sleep(K_MSEC(100));
         }
     }
 }
@@ -309,11 +389,16 @@ static void init_thread(void *a, void *b, void *c) {
         critical_active = level <= CONFIG_AUTOMATON_STATUS_LEDS_CRITICAL;
     }
 
-    queue_anim(ANIM_BATTERY_BAR);
-    k_sleep(K_MSEC(2500));
+    charging = vbus_present();
+    if (charging) {
+        queue_anim(ANIM_CHARGING);
+    } else {
+        queue_anim(ANIM_BATTERY_BAR);
+        k_sleep(K_MSEC(2500));
 
-    if (!asleep) {
-        indicate_endpoint();
+        if (!asleep && !charging) {
+            indicate_endpoint();
+        }
     }
 
     initialized = true;
