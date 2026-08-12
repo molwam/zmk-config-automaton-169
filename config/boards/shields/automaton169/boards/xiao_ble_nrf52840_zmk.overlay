@@ -1,3 +1,17 @@
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
+/*
+ * Hogs run before the PWM driver claims these pads, so the LEDs are pulled low
+ * as early as possible instead of glowing until the LED driver initialises.
+ */
+&gpio0 {
+    status_leds_off_hog {
+        gpio-hog;
+        gpios = <2 GPIO_ACTIVE_HIGH>, <3 GPIO_ACTIVE_HIGH>, <28 GPIO_ACTIVE_HIGH>;
+        output-low;
+    };
+};
+
 &pinctrl {
     pwm0_default: pwm0_default {
         group1 {

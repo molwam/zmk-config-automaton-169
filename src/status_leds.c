@@ -14,6 +14,7 @@
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/util.h>
 
 #include <nrfx_power.h>
 
@@ -477,9 +478,9 @@ static void init_thread(void *a, void *b, void *c) {
 }
 
 /*
- * Drive every LED off as soon as the PWM-LED driver is up, before any animation
- * thread runs. Without this the pads can sit high from boot until the delayed
- * init thread calls all_off(), which looks like a brief all-LEDs-on flash.
+ * Drive every LED off in the same init level as the PWM-LED driver, right after
+ * it comes up. Waiting for APPLICATION level or the delayed init thread leaves
+ * the pads lit through the rest of ZMK's boot, which shows as a startup flash.
  */
 static int status_leds_early_off(void) {
     if (device_is_ready(led_dev)) {
@@ -490,7 +491,7 @@ static int status_leds_early_off(void) {
     return 0;
 }
 
-SYS_INIT(status_leds_early_off, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+SYS_INIT(status_leds_early_off, POST_KERNEL, UTIL_INC(CONFIG_LED_INIT_PRIORITY));
 
 K_THREAD_DEFINE(automaton_status_anim_tid, 1280, anim_thread, NULL, NULL, NULL,
                 K_LOWEST_APPLICATION_THREAD_PRIO, 0, 100);
