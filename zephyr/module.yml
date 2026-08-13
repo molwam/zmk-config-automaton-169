@@ -1,0 +1,4 @@
+name: automaton_status_leds
+build:
+  cmake: .
+  kconfig: Kconfig
