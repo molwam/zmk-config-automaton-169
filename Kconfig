@@ -23,7 +23,7 @@ config AUTOMATON_STATUS_LEDS_BAR_FILL_HOLD_MS
 
 config AUTOMATON_STATUS_LEDS_STEP_HOLD_MS
 	int "Hold time at full battery bar before fading out in ms"
-	default 250
+	default 1250
 
 config AUTOMATON_STATUS_LEDS_BAR_HIGH
 	int "Battery percent for lighting 3 LEDs"
