@@ -18,8 +18,9 @@ three PWM LEDs on each half.
   - below 100%: LED1 and LED2 stay on, LED3 breathes
   - 100%: all three LEDs stay on
 - **Endpoint feedback:** on BT profile switch the central uses the matching LED
-  (profile 1→LED1, 2→LED2, 3→LED3): solid for 1 s when connected, or slow blink
-  when the slot is open/empty. The peripheral shows its link to the central on LED1.
+  (profile 1→LED1, 2→LED2, 3→LED3): a quick double pulse when connected, or slow
+  blink when the slot is open/empty. The peripheral shows its link to the central
+  on LED1 using the same patterns.
   Logical LED1..LED3 are mapped reversed onto the physical pads (1↔3).
 - All transitions use PWM fades.
 

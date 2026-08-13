@@ -6,7 +6,7 @@
  * - Boot battery bar (1/2/3 LEDs by charge)
  * - Critical battery blink on LED1, interval scales with charge
  * - BT profile feedback: active profile maps to LED 1/2/3;
- *   solid 1s when connected, slow blink when open
+ *   quick double pulse when connected, slow blink when open
  */
 
 #include <zephyr/device.h>
@@ -169,13 +169,14 @@ static uint32_t critical_interval_ms(uint8_t level) {
 
 static void play_battery_bar(void) {
     const uint8_t count = bar_count(battery_level);
+    const uint32_t bar_fade = CONFIG_AUTOMATON_STATUS_LEDS_BAR_FADE_MS;
 
     LOG_INF("Status LEDs: battery %d%% -> %d LED(s)", battery_level, count);
 
     all_off();
     for (uint8_t i = 0; i < count && !asleep && !vbus_present(); i++) {
-        fade_led(i, PEAK);
-        k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_STEP_HOLD_MS));
+        fade_led_ms(i, PEAK, bar_fade);
+        k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BAR_FILL_HOLD_MS));
     }
 
     if (vbus_present()) {
@@ -185,7 +186,7 @@ static void play_battery_bar(void) {
 
     k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_STEP_HOLD_MS));
     for (int8_t i = count - 1; i >= 0 && !asleep; i--) {
-        fade_led((uint8_t)i, 0);
+        fade_led_ms((uint8_t)i, 0, bar_fade);
     }
     all_off();
 }
@@ -218,6 +219,7 @@ static bool endpoint_connected(void) {
 
 static void play_connected(void) {
     const uint8_t led = endpoint_led_index();
+    const uint32_t pulse_fade_ms = CONFIG_AUTOMATON_STATUS_LEDS_BT_PULSE_FADE_MS;
 
     if (vbus_present()) {
         return;
@@ -225,9 +227,16 @@ static void play_connected(void) {
 
     LOG_INF("Status LEDs: profile LED %d connected", led + 1);
     all_off();
-    fade_led(led, PEAK);
-    k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_FLASH_MS));
-    fade_led(led, 0);
+    for (uint8_t pulse = 0; pulse < 2 && !asleep && !vbus_present(); pulse++) {
+        fade_led_ms(led, PEAK, pulse_fade_ms);
+        k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_FLASH_MS));
+        fade_led_ms(led, 0, pulse_fade_ms);
+
+        if (pulse == 0 && !asleep && !vbus_present()) {
+            k_sleep(K_MSEC(CONFIG_AUTOMATON_STATUS_LEDS_BT_PULSE_GAP_MS));
+        }
+    }
+    all_off();
 }
 
 static void play_open(void) {

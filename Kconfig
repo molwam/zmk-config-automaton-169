@@ -13,8 +13,16 @@ config AUTOMATON_STATUS_LEDS_FADE_MS
 	int "Fade in/out duration in ms"
 	default 180
 
+config AUTOMATON_STATUS_LEDS_BAR_FADE_MS
+	int "Battery-bar LED fade in/out duration in ms"
+	default 80
+
+config AUTOMATON_STATUS_LEDS_BAR_FILL_HOLD_MS
+	int "Hold after each battery-bar LED lights while filling in ms"
+	default 60
+
 config AUTOMATON_STATUS_LEDS_STEP_HOLD_MS
-	int "Hold time after each battery-bar LED lights in ms"
+	int "Hold time at full battery bar before fading out in ms"
 	default 250
 
 config AUTOMATON_STATUS_LEDS_BAR_HIGH
@@ -30,7 +38,7 @@ config AUTOMATON_STATUS_LEDS_BAR_MID
 config AUTOMATON_STATUS_LEDS_CRITICAL
 	int "Battery percent at/below which LED1 blinks"
 	range 1 100
-	default 20
+	default 15
 
 config AUTOMATON_STATUS_LEDS_CRITICAL_MIN
 	int "Battery percent for fastest critical blink"
@@ -50,8 +58,16 @@ config AUTOMATON_STATUS_LEDS_CRITICAL_INTERVAL_MIN_MS
 	default 500
 
 config AUTOMATON_STATUS_LEDS_BT_FLASH_MS
-	int "Connected-profile LED hold duration in ms"
-	default 1000
+	int "Connected-profile hold time per pulse in ms"
+	default 140
+
+config AUTOMATON_STATUS_LEDS_BT_PULSE_FADE_MS
+	int "Connected-profile pulse fade in/out duration in ms"
+	default 70
+
+config AUTOMATON_STATUS_LEDS_BT_PULSE_GAP_MS
+	int "Connected-profile gap between pulses in ms"
+	default 140
 
 config AUTOMATON_STATUS_LEDS_BT_OPEN_ON_MS
 	int "Open-profile blink on-time in ms"
